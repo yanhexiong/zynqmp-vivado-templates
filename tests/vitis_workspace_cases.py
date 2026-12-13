@@ -22,7 +22,7 @@ class WorkspaceTclCases:
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix=f"{self.board} Vitis 项目 ")
         self.addCleanup(temp.cleanup)
-        self.base = Path(temp.name)
+        self.base = Path(temp.name).resolve()
         self.root = REPO_ROOT / f"{self.board}_vitis"
         self.script = self.root / "scripts/create_workspace.tcl"
         self.hardware = self.base / "hw"
