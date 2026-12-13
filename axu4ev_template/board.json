@@ -1,0 +1,28 @@
+{
+  "id": "axu4ev",
+  "name_zh": "ALINX AXU4EV-F",
+  "name_en": "ALINX AXU4EV-F",
+  "summary_zh": "4 GiB DDR4，支持通过 CP2102 调试 PS 和 PL 串口。",
+  "summary_en": "4 GiB DDR4 with CP2102 serial access to the PS and PL.",
+  "chip": "xczu4ev-sfvc784-2-i",
+  "vitis_dir": "axu4ev_vitis",
+  "config_package": "axu4ev_config",
+  "config_cli": "axu4ev-config",
+  "design_name": "axu4ev_system",
+  "platform_name": "axu4ev_platform",
+  "diagnostics_app_name": "axu4ev_diagnostics",
+  "diagnostics_elf_name": "axu4ev_diagnostics.elf",
+  "xsa_name": "axu4ev_system.xsa",
+  "bit_name": "axu4ev_system.bit",
+  "default_profile": "axu4ev",
+  "matrix_profiles": ["minimal"],
+  "serial": {
+    "board_names": ["AXU4EV-F"],
+    "end_prefix": "AXU4EV_DIAG_END",
+    "echo_flag": "PL_UART",
+    "echo_pass_marker": "[PASS] PL UART CP2102 echo:",
+    "echo_help": "a different USB virtual COM connected to the PL UART",
+    "echo_fail_msg": "PL UART echo did not pass. Check the PL port and DIAG_EXTERNAL_LOOPBACK in src/test_options.h.",
+    "default_echo_delay_ms": 0.0
+  }
+}

@@ -7,13 +7,14 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = ROOT.parent
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-
 from zynqmp_host import discover_toolchains, format_toolchains, run_vitis_action
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Cross-platform AXU4EV-F Vitis build and BOOT.BIN packager")
+    p = argparse.ArgumentParser(
+        prog="uv run axu4ev_vitis/scripts/build.py",
+        description="Cross-platform AXU4EV-F Vitis build and BOOT.BIN packager",
+    )
     p.add_argument("action", nargs="?", default="build", choices=["build", "boot", "toolchains"])
     p.add_argument("--hardware", type=Path, help="Hardware export directory")
     p.add_argument("--workspace", type=Path, help="Custom Vitis workspace path")

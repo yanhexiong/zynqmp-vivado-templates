@@ -4,7 +4,7 @@ version = "0.3.0"
 description = "Portable Kconfig editor for the AXU4EV-F Vivado template"
 requires-python = ">=3.10"
 dependencies = [
-    "textual>=6,<7",
+    "zynqmp-workflow",
 ]
 
 [project.scripts]
@@ -22,3 +22,6 @@ packages = ["axu4ev_config", "axu4ev_config.locales"]
 
 [tool.uv]
 package = true
+
+[tool.uv.sources]
+zynqmp-workflow = { workspace = true }

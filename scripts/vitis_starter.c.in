@@ -1,0 +1,47 @@
+#include "@CONFIG_HEADER@"
+#include "xil_cache.h"
+#include "xil_printf.h"
+#include "xparameters.h"
+#include "xuartps.h"
+#include <stddef.h>
+
+static XUartPs console;
+
+static int init_console(void)
+{
+    XUartPs_Config *config = XUartPs_LookupConfig(XPAR_XUARTPS_0_DEVICE_ID);
+
+    if (config == NULL || XUartPs_CfgInitialize(&console, config, config->BaseAddress) != XST_SUCCESS)
+        return XST_FAILURE;
+    return XUartPs_SetBaudRate(&console, 115200U);
+}
+
+static void print_ddr_region(const char *name, uint64_t base, uint64_t size)
+{
+    xil_printf("DDR %s base 0x%08x%08x, %u MiB\r\n", name,
+               (unsigned)(base >> 32), (unsigned)base, (unsigned)(size >> 20));
+}
+
+static void run_application(void)
+{
+    /* Add your application code here. */
+}
+
+int main(void)
+{
+    Xil_ICacheEnable();
+    Xil_DCacheEnable();
+    if (init_console() != XST_SUCCESS)
+        return 1;
+
+    xil_printf("\r\n@PROJECT_NAME@ on %s\r\n", @CONFIG_PREFIX@_BOARD_NAME);
+    print_ddr_region("low", @CONFIG_PREFIX@_DDR_LOW_BASE, @CONFIG_PREFIX@_DDR_LOW_SIZE);
+    print_ddr_region("high", @CONFIG_PREFIX@_DDR_HIGH_BASE, @CONFIG_PREFIX@_DDR_HIGH_SIZE);
+    xil_printf("PS available %u MiB, PL reserved %u MiB, PL clock %u MHz\r\n",
+               (unsigned)(@CONFIG_PREFIX@_PS_AVAILABLE_BYTES >> 20),
+               (unsigned)@CONFIG_PREFIX@_PL_RESERVED_MB, (unsigned)@CONFIG_PREFIX@_PL_CLOCK_MHZ);
+    xil_printf("ZYNQMP_APP_READY config=%s\r\n", @CONFIG_PREFIX@_CONFIG_ID);
+
+    run_application();
+    return 0;
+}

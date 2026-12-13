@@ -1,0 +1,185 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.3.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Sync uv workspace
+        shell: bash
+        run: uv sync --frozen
+
+      - name: Verify bundled hardware packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python fz5_vitis/scripts/verify_bundle.py fz5_template/export
+          uv run python axu4ev_vitis/scripts/verify_bundle.py axu4ev_template/export
+
+      - name: Run all 5 unit test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python -m unittest discover -s tests -v
+          uv run python -m unittest discover -s fz5_template/tests -v
+          uv run python -m unittest discover -s axu4ev_template/tests -v
+          uv run python -m unittest discover -s fz5_vitis/tests -v
+          uv run python -m unittest discover -s axu4ev_vitis/tests -v
+
+  build-and-release:
+    name: Build & Publish Release
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Sync uv workspace
+        shell: bash
+        run: uv sync --frozen
+
+      - name: Build release archives, hardware bundles, and Python packages
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          echo "RELEASE_TAG=${TAG}" >> "${GITHUB_ENV}"
+
+          rm -rf release-assets dist-pkg
+          mkdir -p release-assets dist-pkg
+
+          # 1. Clean repository source archives (Linux/macOS tar.gz and Windows zip)
+          git archive --format=tar.gz --prefix="zynqmp-vivado-templates-${TAG}/" HEAD \
+            -o "release-assets/zynqmp-vivado-templates-${TAG}.tar.gz"
+          git archive --format=zip --prefix="zynqmp-vivado-templates-${TAG}/" HEAD \
+            -o "release-assets/zynqmp-vivado-templates-${TAG}.zip"
+
+          # 2. Build Python wheels & source distributions for all workspace packages
+          uv build --all-packages --out-dir dist-pkg
+          cp dist-pkg/*.whl release-assets/
+
+          # 3. Verify and package pre-verified default board hardware bundles dynamically from */board.json
+          uv run python - "${TAG}" <<'PY'
+          import json
+          import subprocess
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          tag = sys.argv[1]
+          root = Path(".").resolve()
+          out_dir = root / "release-assets"
+
+          for manifest_path in sorted(root.glob("*/board.json")):
+              spec = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+              board_id = spec["id"]
+              tpl_dir = manifest_path.parent
+              vitis_dir = root / spec["vitis_dir"]
+              export_dir = tpl_dir / "export"
+              bd_dir = tpl_dir / "bd"
+              verify = vitis_dir / "scripts" / "verify_bundle.py"
+              if verify.is_file() and export_dir.is_dir():
+                  subprocess.run([sys.executable, str(verify), str(export_dir)], check=True)
+
+              archive_path = out_dir / f"{board_id}-default-hw-bundle-{tag}.zip"
+              prefix = f"{board_id}-default-hw-bundle-{tag}"
+              with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  zf.write(manifest_path, f"{prefix}/board.json")
+                  for folder in (export_dir, bd_dir):
+                      if not folder.is_dir():
+                          continue
+                      for item in sorted(folder.rglob("*")):
+                          if item.is_file():
+                              rel = item.relative_to(tpl_dir).as_posix()
+                              zf.write(item, f"{prefix}/{rel}")
+              print(f"Packaged {archive_path.name} ({archive_path.stat().st_size} bytes)")
+          PY
+
+          # 4. Generate SHA-256 checksums
+          (cd release-assets && sha256sum -- * > SHA256SUMS.txt)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          ## ZynqMP Vivado / Vitis Templates ${TAG}
+
+          Cross-platform (**Windows & Linux**) configurable Vivado / Vitis Classic (2023.1 baseline) templates for Zynq UltraScale+ MPSoC boards (**EdgeBoard FZ5C/FZ5D**, **ALINX AXU4EV-F**, plus zero-hardcoding \`*/board.json\` board discovery).
+
+          ### Highlights
+          - **Root Board Launcher TUI**: Run \`uv run zynqmp\` (or \`uv run zynqmp config\`) directly from the repo root to browse auto-discovered boards and open each board's bilingual Kconfig editor.
+          - **Keyboard-First F5 Export Dialog**: Consistent platform path separators, unclipped mode list, and full keyboard-only navigation.
+          - **3 Clear Export Modes**:
+            1. \`diagnostics\` — Full Vivado bitstream + board diagnostic ELF + \`BOOT.BIN\` for hardware bring-up & compatibility validation.
+            2. \`template\` — Clean Vivado + Vitis development starter project with project-derived component names (\`<project>_platform\`, \`<project>_app\`, \`<project>_app.elf\`) and minimal starter \`main.c\`.
+            3. \`sync\` — In-place Vitis platform update from the latest exported XSA while preserving \`vitis/src/\` and repackaging \`BOOT.BIN\`.
+          - **Verified on Both Windows and Linux**: All 5 unit test suites passed on Ubuntu Linux and Windows in GitHub Actions, plus real Vivado/Vitis 2023.1 E2E builds on both OSes.
+
+          ### Quick Start
+          \`\`\`bash
+          git clone https://github.com/yanhexiong/zynqmp-vivado-templates.git
+          cd zynqmp-vivado-templates
+          uv sync
+          uv run zynqmp
+          \`\`\`
+
+          ### Release Assets
+          - \`zynqmp-vivado-templates-${TAG}.tar.gz\` / \`.zip\` — Clean repository archives ready to extract and run \`uv sync && uv run zynqmp\`.
+          - \`fz5-default-hw-bundle-${TAG}.zip\` / \`axu4ev-default-hw-bundle-${TAG}.zip\` — Pre-verified default hardware handoff bundles (\`export/\` + \`bd/\` + \`board.json\`).
+          - \`*.whl\` — Python wheels for \`zynqmp-workflow\`, \`fz5-config\`, and \`axu4ev-config\`.
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for all assets.
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --title "ZynqMP Vivado / Vitis Templates ${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "ZynqMP Vivado / Vitis Templates ${TAG}" \
+              --notes-file release-notes.md
+          fi

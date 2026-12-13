@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Sync uv workspace
+        shell: bash
+        run: uv sync --frozen
+
+      - name: Smoke-test CLI entrypoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run zynqmp --help
+          uv run zynqmp toolchains
+          uv run fz5-config --help
+          uv run axu4ev-config --help
+          uv run --project fz5_template fz5-config --help
+          uv run --project axu4ev_template axu4ev-config --help
+
+      - name: Verify bundled hardware packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python fz5_vitis/scripts/verify_bundle.py fz5_template/export
+          uv run python axu4ev_vitis/scripts/verify_bundle.py axu4ev_template/export
+
+      - name: Run all 5 unit test suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python -m unittest discover -s tests -v
+          uv run python -m unittest discover -s fz5_template/tests -v
+          uv run python -m unittest discover -s axu4ev_template/tests -v
+          uv run python -m unittest discover -s fz5_vitis/tests -v
+          uv run python -m unittest discover -s axu4ev_vitis/tests -v

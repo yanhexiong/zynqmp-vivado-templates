@@ -3,9 +3,7 @@
 配套 [`../fz5_template`](../fz5_template/README.md) 的裸机诊断工程（运行在 Cortex-A53 #0；基线验证版本为 **Vitis Classic 2023.1**，亦支持选用其他带 `xsct` 与 `bootgen` 的已安装 Vitis 版本）。  
 用于验证 Vivado 导出的 Block Design（`.xsa` + `.bit`）在 Vitis 下是否能正常驱动 FZ5C / FZ5D 的 PS 和 PL 外设。
 
-> **前置条件**：确保 `../fz5_template/export/` 下已有带 bitstream 的 `.xsa`（仓库默认已预置一份 FZ5D 默认配置导出包，改过硬件后请先在 `fz5_template/` 跑完 `bitstream`）。
-
-以下命令均在 **`fz5_vitis/` 目录下**执行（Windows / Linux 通用）。
+使用诊断模板时，Vivado 与 Vitis 从项目的 `hw/` 交接。修改项目自己的 `vitis/src/` 后运行同步即可重新编译。本页命令从仓库根目录执行，`../fz5_project` 是诊断工程的示例目录。若开发新应用，可选用 `project template` 创建最简 C 工程。 [联动工程说明](../README.md#初始化构建和同步)
 
 ---
 
@@ -24,35 +22,23 @@
 
 ## 2. 构建工作区与启动镜像
 
-### 推荐方式：跨平台 Python 构建脚本
+项目已初始化时，`sync` 使用 `hw/fz5_system.xsa` 更新 Vitis 工作区、FSBL、PMUFW 和诊断 ELF。有嵌入位流时会生成 `vitis/BOOT.BIN`。可用 `--xsa <文件>` 指定归档，或用 `--no-boot` 跳过镜像打包。
 
-```bash
-# 查看本机已安装的 Vitis 版本（及是否包含 xsct / bootgen）
-python3 scripts/build.py toolchains
-
-# 创建/更新 Vitis 工作区并编译出 fz5_diagnostics.elf
-python3 scripts/build.py build
-
-# 打包 SD 卡启动镜像 BOOT.BIN（含 FSBL + PMUFW + PL bitstream + 诊断 ELF）
-python3 scripts/build.py boot
+```text
+uv run zynqmp toolchains --product Vitis
+uv run zynqmp project diagnostics fz5 --dir ../fz5_project
+uv run zynqmp project sync --dir ../fz5_project
 ```
 
-常用可选参数：
-- `--hardware <导出目录>`：指定非默认的硬件导出目录（默认为 `../fz5_template/export`）
-- `--workspace <路径>`：指定自定义 Vitis 工作区路径
-- `--tool-version <版本>`：指定已安装的 Vitis 版本（例如 `2023.2`）
-- `--vitis-dir <路径>`：直接指定 Vitis 安装根目录
+用模板仓库附带的默认硬件包测试 **FZ5C / FZ5D** 时，也可单独编译和打包。`--hardware <目录>` 与 `--workspace <路径>` 可选择另一套模板内交接包和工作区。
 
-> Windows 下也保留了兼容包装脚本：`pwsh -File scripts/build.ps1` / `pwsh -File scripts/build.ps1 -Action boot`。
-
-### 手动方式：已加载 Vitis 环境的原生 XSCT 命令行
-
-```bash
-python3 scripts/verify_bundle.py ../fz5_template/export
-xsct scripts/create_workspace.tcl ../fz5_template/export build/my-workspace
+```text
+uv run zynqmp vitis fz5 build
+uv run zynqmp vitis fz5 boot
+uv run fz5_vitis/scripts/verify_bundle.py fz5_template/export
 ```
 
-### 构建输出目录 `build/<配置ID前12位>/`
+### 模板内构建输出 `build/<配置ID前12位>/`
 
 默认输出在 `build/<配置ID前12位>/`（例如 `build/2271d2b678ec/`）：
 
@@ -77,11 +63,11 @@ xsct scripts/create_workspace.tcl ../fz5_template/export build/my-workspace
 
 ### 方式一：SD 卡启动（推荐）
 
-1. 按板卡丝印/手册把启动拨码切到 **SD 模式**，将 `build/<配置ID前12位>/BOOT.BIN` 复制到 SD 卡 FAT 分区根目录。
+1. 按板卡丝印/手册把启动拨码切到 **SD 模式**，将 `vitis/BOOT.BIN` 复制到 SD 卡 FAT 分区根目录。
 2. 先在电脑开启串口采集，再给板子上电或复位（Windows 填如 `COM7`，Linux 填如 `/dev/ttyUSB0`）：
 
 ```bash
-uv run --with pyserial python scripts/serial_test.py --console COM7
+uv run zynqmp project serial --dir ../fz5_project --console COM7
 ```
 
 ### 方式二：JTAG 在线下载运行
@@ -90,21 +76,20 @@ uv run --with pyserial python scripts/serial_test.py --console COM7
 2. 执行下载并自动采集串口：
 
 ```bash
-uv run --with pyserial python scripts/serial_test.py --console COM7 --jtag
+uv run zynqmp project serial --dir ../fz5_project --console COM7 --jtag
 # 如果电脑同时接了多块开发板，用 --cable 指定目标下载器序列号或名称关键字：
-uv run --with pyserial python scripts/serial_test.py --console COM7 --jtag --cable '*210251A08870*' --server tcp:127.0.0.1:3121
+uv run zynqmp project serial --dir ../fz5_project --console COM7 --jtag --cable '*210251A08870*' --server tcp:127.0.0.1:3121
 ```
 
 > - 脚本先启动 PMUFW、配置 PL、运行 FSBL 初始化 DDR，然后下载并运行诊断 ELF（[AMD JTAG 启动说明](https://docs.amd.com/r/2023.1-English/ug1137-zynq-ultrascale-mpsoc-swdev/Loading-PMU-Firmware-in-JTAG-Boot-Mode)）。
-> - 省略 `--workspace` 时，JTAG 启动和 `boot` 都自动读取构建记录里的工作区；如需指定 Vitis 版本可加 `--tool-version` 或 `--vitis-dir`。
-> - Windows 下也兼容使用：`pwsh -File scripts/Test-Fz5Hardware.ps1 -Port COM7`（加 `-Mode Jtag` 走 JTAG）。
+> - 项目串口命令使用同一项目的硬件和工作区。可用 `--tool-version` 或 `--vitis-dir` 选择 Vitis。
 
 ### 外部串口回环测试（可选）
 
 如果开启了 `UART1（RS485）` 或 `PL_RS232`，并且想做自动化回环校验，可将 `src/test_options.h` 中的 `DIAG_EXTERNAL_LOOPBACK` 改为 `1` 后重编：
 - **RS485（J11）**：按 A/B/GND 接外部 USB-RS485 适配器（115200 8N1）。可让 `serial_test.py` 自动充当延迟回环对端（默认延迟 15 ms 配合 MIO11 收发切换）：
   ```bash
-  uv run --with pyserial python scripts/serial_test.py --console COM7 --pl-echo COM8 --echo-delay-ms 15
+  uv run zynqmp project serial --dir ../fz5_project --console COM7 --pl-echo COM8 --echo-delay-ms 15
   ```
 - **PL RS232（J12）**：在 **J12 的 RS232 信号端**短接 TX 与 RX。**切勿把 3.3V TTL 串口适配器直接插到 J12 上**。
 
@@ -139,7 +124,7 @@ uv run --with pyserial python scripts/serial_test.py --console COM7 --jtag --cab
 把配套 `fz5-memory.dtsi` 合入设备树并启动 Linux 后，可在开发板上运行辅助脚本做只读快速巡检：
 
 ```bash
-python3 scripts/linux_probe.py --config config.json --peer <对端IP>
+uv run fz5_vitis/scripts/linux_probe.py --config ../fz5_project/hw/config.json --peer 192.168.1.2
 ```
 
 ---
@@ -147,7 +132,7 @@ python3 scripts/linux_probe.py --config config.json --peer <对端IP>
 ## 6. 目录与脚本清单
 
 - `src/`：`main.c`（诊断主程序）、`test_options.h`（测试开关）、`lscript.ld`（A53 链接脚本，固定在低端 DDR）
-- `tests/test_serial_report.py`：串口报告解析单元测试（运行 `uv run --with pyserial python -m unittest discover -s tests -v`）
+- `tests/test_serial_report.py`：串口报告解析单元测试（运行 `uv run python -m unittest discover -s fz5_vitis/tests -v`）
 
 | `scripts/` 文件 | 作用 |
 |---|---|

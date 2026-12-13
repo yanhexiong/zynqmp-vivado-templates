@@ -8,15 +8,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = ROOT.parent
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
-
 from zynqmp_host import (
     discover_toolchains,
-    find_python,
     format_toolchains,
     run_matrix_check,
     run_template_config,
     run_vivado_action,
+    uv_python,
 )
 
 
@@ -37,17 +35,16 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     if args.action == "help":
-        print("python scripts/axu4ev.py <action> [options]")
+        print("uv run axu4ev_template/scripts/axu4ev.py <action> [options]")
         print("Actions: toolchains, defconfig, menuconfig, generate, project, bitstream, matrix, check")
-        print("Portable editor: uv run axu4ev-config (from axu4ev_template)")
-        print("Vivado Tcl Console: source {axu4ev_template/tcl/init_project.tcl}")
+        print("Editor: uv run axu4ev-config")
+        print("Export: uv run zynqmp project template axu4ev --dir ../axu4ev_project")
         return 0
     if args.action == "toolchains":
         print(format_toolchains(discover_toolchains("Vivado")))
         return 0
     if args.action == "check":
-        py = find_python(ROOT, board="axu4ev")
-        return subprocess.run([py, "-m", "unittest", "discover", "-s", "tests", "-v"], cwd=str(ROOT)).returncode
+        return subprocess.run([*uv_python(REPO_ROOT), "-m", "unittest", "discover", "-s", "tests", "-v"], cwd=ROOT).returncode
     if args.action == "defconfig":
         return run_template_config("axu4ev", ["defconfig", "--profile", args.profile], repo_root=REPO_ROOT)
     if args.action in ("menuconfig", "generate"):

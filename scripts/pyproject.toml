@@ -1,0 +1,15 @@
+[project]
+name = "zynqmp-workflow"
+version = "0.3.0"
+requires-python = ">=3.10"
+dependencies = ["pyserial>=3.5", "textual>=6,<7"]
+
+[project.scripts]
+zynqmp = "zynqmp:entrypoint"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["zynqmp", "zynqmp_host", "zynqmp_project", "zynqmp_serial", "zynqmp_export_ui", "zynqmp_launcher"]

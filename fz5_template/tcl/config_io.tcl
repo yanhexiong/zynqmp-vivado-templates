@@ -7,12 +7,12 @@ proc ::fz5::load_configuration {config_dir template_root} {
     set config_dir [file normalize $config_dir]
     set input [file join $config_dir config.tcl]
     if {![file isfile $input]} {
-        error "Missing $input. Save configuration with: uv run python config.py"
+        error "Missing $input. Save configuration with: uv run fz5-config generate"
     }
     catch {unset cfg}
     source -encoding utf-8 $input
     if {![info exists fz5_config_format] || $fz5_config_format != 1 || ![array exists cfg]} {
-        error "Unsupported configuration format. Run: uv run python config.py generate"
+        error "Unsupported configuration format. Run: uv run fz5-config generate"
     }
     foreach name {CONFIG_ID PART PL_CLOCK_MHZ PL_RESERVED_MB BOARD_FZ5D PS_UART0} {
         if {![info exists cfg($name)]} { error "Configuration is missing $name" }
@@ -25,7 +25,7 @@ proc ::fz5::load_configuration {config_dir template_root} {
         set current [string trimleft [read $stream] \ufeff]
         close $stream
         if {$current ne $fz5_config_source_text} {
-            error "Configuration changed since config.tcl was saved. Run: uv run python config.py generate"
+            error "Configuration changed since config.tcl was saved. Run: uv run fz5-config generate"
         }
     }
     return $config_dir

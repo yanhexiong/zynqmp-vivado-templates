@@ -10,6 +10,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
+from zynqmp_export_ui import EXPORT_CSS, ExportDialog, ExportProgressDialog, ExportRunner
+from zynqmp_project import ProjectRequest, run_project
 
 
 class ConfigSession:
@@ -160,11 +162,12 @@ class ExitDialog(ModalScreen):
                 yield Button(self.ui.t("tui_cancel"), id="cancel")
 
     def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
         self.dismiss(event.button.id)
 
 
 class ConfigApp(App[int]):
-    """Blue menuconfig-style UI. No hardware commands are run by this app."""
+    """Blue menuconfig-style editor with an asynchronous project export."""
 
     ENABLE_COMMAND_PALETTE = False
     CSS = """
@@ -183,6 +186,7 @@ class ConfigApp(App[int]):
     #actions { height: 3; padding: 0 2; background: #0b2e63; }
     #actions Button { margin-right: 1; min-width: 10; width: 1fr; height: 3; border: none; background: #174b8b; color: #ffffff; }
     #actions Button:focus { background: #2a73c4; text-style: bold; }
+    #actions #export { width: 1.5fr; }
     #keys { height: 2; padding: 0 2; content-align: left middle; color: #b2c7e5; }
     .compact #details-wrap { display: none; }
     .compact #banner { height: 2; padding: 0 1; content-align: left middle; }
@@ -198,20 +202,22 @@ class ConfigApp(App[int]):
     .dialog Button { margin-right: 1; min-width: 10; width: auto; }
     .dialog Input { background: #071b45; border: tall #86b7f6; }
     #profiles { height: auto; max-height: 12; background: #0a2352; margin-bottom: 1; }
-    """
+    """ + EXPORT_CSS
     BINDINGS = [
         Binding("space", "toggle", show=False), Binding("y", "set_bool(True)", show=False),
         Binding("n", "set_bool(False)", show=False), Binding("right", "open", show=False),
         Binding("escape,backspace,left", "back", show=False),
         Binding("slash,ctrl+f", "search", show=False), Binding("f1,question_mark", "help", show=False),
         Binding("f2,ctrl+s", "save", show=False), Binding("f3", "profiles", show=False),
-        Binding("f4", "language", show=False), Binding("ctrl+z", "undo", show=False),
+        Binding("f4", "language", show=False), Binding("f5", "export", show=False),
+        Binding("ctrl+z", "undo", show=False),
         Binding("f10,ctrl+q,q", "request_quit", show=False),
     ]
 
-    def __init__(self, session: ConfigSession):
+    def __init__(self, session: ConfigSession, *, export_runner: ExportRunner | None = None):
         super().__init__()
         self.session = session
+        self.export_runner = export_runner or run_project
         self.ui, self.model = session.ui, session.model
         self.node = session.k.top_node
         self.parents = []
@@ -234,6 +240,7 @@ class ConfigApp(App[int]):
             yield Button(id="save")
             yield Button(id="profiles")
             yield Button(id="language")
+            yield Button(id="export")
             yield Button(id="exit")
         yield Static(id="keys", markup=False)
 
@@ -309,6 +316,7 @@ class ConfigApp(App[int]):
             if self.search_query else "  /  ".join(self.ui.prompt(p) for p in path[1:]) or self.ui.t("tui_root"))
         for name in ("save", "profiles", "language", "exit"):
             self.query_one(f"#{name}", Button).label = self.ui.t(f"tui_button_{name}")
+        self.query_one("#export", Button).label = f"F5 {self.ui.t('tui_button_export')}"
         self.query_one("#keys", Static).update(self.ui.t("tui_keys"))
         state = self.ui.t("tui_dirty") if self.session.dirty else self.ui.t("tui_clean")
         self.query_one("#status", Static).update(self.notice or state)
@@ -347,9 +355,13 @@ class ConfigApp(App[int]):
         if event.option_list.id == "options":
             self.action_open()
 
-    def on_button_pressed(self, event: Button.Pressed):
+    async def on_button_pressed(self, event: Button.Pressed):
+        if event.button.id == "export":
+            await self.action_export()
+            return
         action = {"save": self.action_save, "profiles": self.action_profiles,
-                  "language": self.action_language, "exit": self.action_request_quit}.get(event.button.id)
+                  "language": self.action_language,
+                  "exit": self.action_request_quit}.get(event.button.id)
         if action:
             action()
 
@@ -436,6 +448,17 @@ class ConfigApp(App[int]):
         self.push_screen(ValueDialog(self.ui.t("tui_search"), self.search_query,
                                      self.ui.t("tui_search_hint"), self.ui), searched)
 
+    async def action_export(self):
+        async def start(request: ProjectRequest | None):
+            if request is not None:
+                self.notice = self.ui.t("saved", path=self.session.target)
+                self.rebuild()
+                await self.push_screen(ExportProgressDialog(self.ui, request, self.export_runner))
+
+        await self.push_screen(
+            ExportDialog(self.ui, "axu4ev", self.session.target, self.session.save, input_type=EditInput), start,
+        )
+
     def action_profiles(self):
         profiles = sorted(p.name.removesuffix("_defconfig") for p in (self.model.ROOT / "configs").glob("*_defconfig"))
         def loaded(name):
@@ -479,5 +502,5 @@ class ConfigApp(App[int]):
         self.push_screen(ExitDialog(self.ui), decided)
 
 
-def run_tui(model, k, target, out, ui):
-    return ConfigApp(ConfigSession(model, k, target, out, ui)).run() or 0
+def run_tui(model, k, target, out, ui, *, export_runner: ExportRunner | None = None):
+    return ConfigApp(ConfigSession(model, k, target, out, ui), export_runner=export_runner).run() or 0

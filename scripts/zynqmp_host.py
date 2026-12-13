@@ -1,8 +1,11 @@
 """Cross-platform toolchain discovery, build dispatch, and JTAG/boot helpers."""
 from __future__ import annotations
 
+from contextlib import nullcontext
+from ctypes.util import find_library
 from dataclasses import dataclass
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -11,39 +14,68 @@ import shutil
 import string
 import subprocess
 import sys
-from typing import Iterable
+from typing import Callable, Iterable
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VALIDATED_VERSION = "2023.1"
+LogSink = Callable[[str], None]
 
-BOARD_SPECS = {
-    "fz5": {
-        "template_dir": "fz5_template",
-        "vitis_dir": "fz5_vitis",
-        "config_cli": "fz5_config",
-        "design_name": "fz5_system",
-        "platform_name": "fz5_platform",
-        "app_name": "fz5_diagnostics",
-        "xsa_name": "fz5_system.xsa",
-        "bit_name": "fz5_system.bit",
-        "elf_name": "fz5_diagnostics.elf",
-        "default_profile": "fz5d",
-        "matrix_profiles": ("fz5c", "minimal", "full"),
-    },
-    "axu4ev": {
-        "template_dir": "axu4ev_template",
-        "vitis_dir": "axu4ev_vitis",
-        "config_cli": "axu4ev_config",
-        "design_name": "axu4ev_system",
-        "platform_name": "axu4ev_platform",
-        "app_name": "axu4ev_diagnostics",
-        "xsa_name": "axu4ev_system.xsa",
-        "bit_name": "axu4ev_system.bit",
-        "elf_name": "axu4ev_diagnostics.elf",
-        "default_profile": "axu4ev",
-        "matrix_profiles": ("minimal",),
-    },
-}
+def discover_boards(repo_root: Path = REPO_ROOT) -> dict[str, dict]:
+    """Discover board configuration packages from the checkout's manifest files."""
+    boards = {}
+    required = (
+        "id", "name_zh", "name_en", "summary_zh", "summary_en", "chip", "vitis_dir", "config_package",
+        "config_cli", "design_name", "platform_name", "diagnostics_app_name", "diagnostics_elf_name",
+        "xsa_name", "bit_name", "default_profile",
+    )
+    for path in sorted(repo_root.glob("*/board.json")):
+        spec = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(spec, dict):
+            raise ValueError(f"{path} must contain a board manifest object")
+        missing = [key for key in required if not isinstance(spec.get(key), str) or not spec[key].strip()]
+        if missing:
+            raise ValueError(f"{path} is missing board metadata: {', '.join(missing)}")
+        board = spec["id"]
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", board) or board in boards:
+            raise ValueError(f"Invalid or duplicate board ID {board!r} in {path}")
+        for key in ("vitis_dir", "xsa_name", "bit_name"):
+            if spec[key] in (".", "..") or re.search(r"[/\\:]", spec[key]):
+                raise ValueError(f"{key} in {path} must be a name within the checkout")
+        profiles = spec.get("matrix_profiles", [])
+        if not isinstance(profiles, list) or not all(isinstance(profile, str) for profile in profiles):
+            raise ValueError(f"matrix_profiles in {path} must be a list of profile names")
+        boards[board] = {**spec, "template_dir": path.parent.name, "matrix_profiles": profiles}
+    return boards
+
+
+def get_board(board: str, repo_root: Path = REPO_ROOT) -> dict:
+    boards = discover_boards(repo_root)
+    if board not in boards:
+        raise ValueError(f"Unknown board {board!r}. Available boards: {', '.join(boards) or 'none'}")
+    return boards[board]
+
+
+@dataclass(frozen=True)
+class VitisComponents:
+    platform_name: str
+    app_name: str
+    elf_name: str
+
+    def __post_init__(self) -> None:
+        for name in (self.platform_name, self.app_name):
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
+                raise ValueError(f"Invalid Vitis component name: {name!r}")
+        if self.app_name.casefold() == self.platform_name.casefold():
+            raise ValueError("The Vitis platform and application must have distinct names.")
+        if not isinstance(self.elf_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*\.elf", self.elf_name):
+            raise ValueError(f"Invalid Vitis ELF name: {self.elf_name!r}")
+
+    def arguments(self) -> tuple[str, str, str]:
+        return self.platform_name, self.app_name, self.elf_name
+
+
+def diagnostic_components(spec: dict) -> VitisComponents:
+    return VitisComponents(spec["platform_name"], spec["diagnostics_app_name"], spec["diagnostics_elf_name"])
 
 
 @dataclass(frozen=True)
@@ -239,6 +271,7 @@ def select_toolchain(
     env: dict[str, str] | None = None,
     search_bases: Iterable[Path] | None = None,
     is_windows: bool | None = None,
+    require_xsct: bool = False,
 ) -> ToolchainInstall:
     """Select an installation by explicit path, requested version, env, or discovered default."""
     env_map = os.environ if env is None else env
@@ -249,13 +282,18 @@ def select_toolchain(
         inst = _check_install(candidate, product, "explicit-dir", is_windows=win)
         if inst is None:
             raise FileNotFoundError(f"Invalid {product} directory: {candidate}")
+        if require_xsct and not inst.has_xsct:
+            raise FileNotFoundError(f"Vitis at {candidate} does not include classic xsct.")
         return inst
 
     requested_ver = tool_version or env_map.get(f"ZYNQMP_{product.upper()}_VERSION", "").strip() or None
-    installs = discover_toolchains(product, env=env_map, search_bases=search_bases, is_windows=win)
+    installs = discover_toolchains(product, env=env, search_bases=search_bases, is_windows=win)
+    if require_xsct:
+        installs = [install for install in installs if install.has_xsct]
     if not installs:
         raise FileNotFoundError(
-            f"No {product} installation found. Set XILINX_{product.upper()} or pass --{product.lower()}-dir / --tool-version."
+            f"No {product}{' with classic xsct' if require_xsct else ''} installation found. "
+            f"Set XILINX_{product.upper()} or pass --{product.lower()}-dir / --tool-version."
         )
 
     if requested_ver:
@@ -296,23 +334,24 @@ def format_toolchains(installs: list[ToolchainInstall]) -> str:
     return "\n".join(lines)
 
 
-def find_python(template_root: Path | None = None, *, board: str | None = None) -> str:
-    """Locate a Python 3 interpreter across Windows and Linux."""
-    env_candidates = ["ZYNQMP_PYTHON"]
-    if board == "fz5":
-        env_candidates.insert(0, "FZ5_PYTHON")
-    elif board == "axu4ev":
-        env_candidates.insert(0, "AXU4EV_PYTHON")
-    for var in env_candidates:
-        val = os.environ.get(var, "").strip()
-        if val:
-            return val
-    if template_root is not None:
-        for rel in (Path(".venv/Scripts/python.exe"), Path(".venv/bin/python")):
-            cand = template_root / rel
-            if cand.is_file():
-                return str(cand)
-    return sys.executable or shutil.which("python3") or shutil.which("python") or "python"
+def uv_python(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Reuse the interpreter launched by uv, or start a uv-managed child."""
+    if os.environ.get("UV_RUN_RECURSION_DEPTH"):
+        return [sys.executable]
+    uv = shutil.which("uv")
+    if uv is None:
+        raise FileNotFoundError("uv is required. Run this command with uv run.")
+    return [uv, "run", "--project", str(repo_root), "python"]
+
+
+def uv_interpreter(repo_root: Path) -> str:
+    command = uv_python(repo_root)
+    if len(command) == 1:
+        return command[0]
+    return subprocess.check_output(
+        [*command, "-c", "import sys; print(sys.executable)"],
+        cwd=repo_root, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+    ).strip()
 
 
 def _clean_tool_env(install: ToolchainInstall) -> dict[str, str]:
@@ -336,29 +375,28 @@ def run_command_tee(
     cwd: Path,
     env: dict[str, str],
     log_path: Path | None = None,
+    emit: LogSink | None = None,
 ) -> int:
     """Run a command, streaming stdout/stderr live and optionally writing a UTF-8 log."""
+    if log_path is None and emit is None:
+        return subprocess.run(cmd, cwd=cwd, env=env).returncode
+    log = nullcontext()
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("w", encoding="utf-8", errors="replace") as log_file:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(cwd),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
+        log = log_path.open("w", encoding="utf-8", buffering=1)
+    with log as log_file, subprocess.Popen(
+        cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace",
+    ) as proc:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if log_file is not None:
                 log_file.write(line)
-            return proc.wait()
-    completed = subprocess.run(cmd, cwd=str(cwd), env=env)
-    return completed.returncode
+            if emit is None:
+                print(line, end="", flush=True)
+            else:
+                emit(line.rstrip("\r\n"))
+        return proc.wait()
 
 
 def file_sha256(path: Path) -> str:
@@ -376,15 +414,24 @@ def run_template_config(
     *,
     repo_root: Path = REPO_ROOT,
 ) -> int:
-    """Run a template's Python configuration CLI (fz5-config / axu4ev-config)."""
-    spec = BOARD_SPECS[board]
-    template_root = repo_root / spec["template_dir"]
-    uv = shutil.which("uv")
-    if uv:
-        cmd = [uv, "run", "--project", str(template_root), f"{board}-config", *args]
-        return subprocess.run(cmd, cwd=str(template_root)).returncode
-    py = find_python(template_root, board=board)
-    return subprocess.run([py, str(template_root / "config.py"), *args], cwd=str(template_root)).returncode
+    """Run the configuration CLI declared by the board manifest."""
+    spec = get_board(board, repo_root)
+    template_root = (repo_root / spec["template_dir"]).resolve()
+    env = os.environ.copy()
+    python_path = [str(template_root)]
+    if env.get("PYTHONPATH"):
+        python_path.append(env["PYTHONPATH"])
+    env["PYTHONPATH"] = os.pathsep.join(python_path)
+    cmd = [*uv_python(repo_root), "-m", spec["config_package"], *args]
+    return subprocess.run(cmd, cwd=template_root, env=env).returncode
+
+
+def load_config_model(board: str, repo_root: Path = REPO_ROOT):
+    spec = get_board(board, repo_root)
+    template_root = (repo_root / spec["template_dir"]).resolve()
+    if str(template_root) not in sys.path:
+        sys.path.insert(0, str(template_root))
+    return import_module(f"{spec['config_package']}.cli").load_model(template_root)
 
 
 def run_vivado_action(
@@ -397,30 +444,43 @@ def run_vivado_action(
     strict_version: bool = False,
     repo_root: Path = REPO_ROOT,
     log_name: str | None = None,
+    project_dir: Path | None = None,
+    project_name: str | None = None,
+    install: ToolchainInstall | None = None,
+    emit: LogSink | None = None,
 ) -> int:
     """Invoke Vivado in batch mode to build project or bitstream cross-platform."""
     if action not in ("project", "bitstream"):
         raise ValueError(f"Unsupported Vivado action: {action}")
-    spec = BOARD_SPECS[board]
+    spec = get_board(board, repo_root)
     template_root = repo_root / spec["template_dir"]
-    install = select_toolchain("Vivado", tool_dir=vivado_dir, tool_version=tool_version)
+    install = install or select_toolchain("Vivado", tool_dir=vivado_dir, tool_version=tool_version)
     if not install.is_validated:
-        print(
-            f"Note: validated Vivado version is {VALIDATED_VERSION}; using {install.version} at {install.root}.",
-            file=sys.stderr,
-        )
+        message = f"Validated Vivado version is {VALIDATED_VERSION}. Using {install.version} at {install.root}."
+        emit(message) if emit else print(message, file=sys.stderr)
     env = _clean_tool_env(install)
+    if sys.platform == "linux" and action == "bitstream" and install.version == "2023.1":
+        # Loading the system libudev early avoids a Vivado WebTalk allocator crash in launch_runs.
+        libudev = find_library("udev")
+        preload = env.get("LD_PRELOAD", "")
+        if libudev and all(Path(entry).name != libudev for entry in re.split(r"[:\s]+", preload)):
+            env["LD_PRELOAD"] = f"{libudev} {preload}".strip()
     if strict_version:
         env["ZYNQMP_STRICT_VERSION"] = "1"
-    # Pass explicit python path to export_routed.tcl so it finds the template's python cleanly.
-    env.setdefault(f"{board.upper()}_PYTHON", find_python(template_root, board=board))
+    env[f"{board.upper()}_PYTHON"] = uv_interpreter(repo_root)
 
-    build_dir = template_root / "build"
+    build_dir = project_dir / "vivado" if project_dir is not None else template_root / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
     log_path = build_dir / (log_name or f"{action}.log")
     tcl_args = [action]
+    if project_dir is not None:
+        # Tcl's environment arguments also work with paths containing spaces.
+        env["ZYNQMP_PROJECT_DIR"] = str(project_dir)
+        env["ZYNQMP_PROJECT_NAME"] = project_name or ""
     if config_dir is not None:
-        tcl_args.append(str(config_dir))
+        if project_dir is None and not config_dir.is_absolute() and not config_dir.exists():
+            config_dir = template_root / config_dir
+        tcl_args.append(str(config_dir.resolve()))
     cmd = [
         str(install.tool_path("vivado")),
         "-mode",
@@ -434,7 +494,7 @@ def run_vivado_action(
         "-tclargs",
         *tcl_args,
     ]
-    rc = subprocess.run(cmd, cwd=str(template_root), env=env).returncode
+    rc = run_command_tee(cmd, cwd=project_dir or template_root, env=env, emit=emit)
     if rc != 0:
         raise RuntimeError(f"Vivado {action} failed (exit {rc}). See {log_path}")
     return rc
@@ -450,31 +510,17 @@ def run_matrix_check(
     repo_root: Path = REPO_ROOT,
 ) -> int:
     """Generate and build Vivado projects for multiple board defconfig profiles."""
-    spec = BOARD_SPECS[board]
+    spec = get_board(board, repo_root)
     template_root = repo_root / spec["template_dir"]
     chosen = profiles or list(spec["matrix_profiles"])
     for prof in chosen:
         if not (template_root / "configs" / f"{prof}_defconfig").is_file():
             raise FileNotFoundError(f"Unknown profile: {prof}")
 
-    py = find_python(template_root, board=board)
+    model = load_config_model(board, repo_root)
     for prof in chosen:
-        out_dir = template_root / ".work" / "matrix" / prof
-        rc = subprocess.run(
-            [
-                py,
-                str(template_root / "scripts" / "configure.py"),
-                "generate",
-                "--config",
-                str(template_root / "configs" / f"{prof}_defconfig"),
-                "--out",
-                str(out_dir),
-            ],
-            cwd=str(template_root),
-        ).returncode
-        if rc != 0:
-            raise RuntimeError(f"Configuration generation failed for profile {prof}")
-
+        config_dir = template_root / ".work" / "matrix" / prof
+        model.generate(model.load_config(template_root / "configs" / f"{prof}_defconfig"), config_dir, save=False)
     for prof in chosen:
         run_vivado_action(
             board,
@@ -497,13 +543,14 @@ def resolve_vitis_paths(
     repo_root: Path = REPO_ROOT,
 ) -> tuple[Path, Path, Path, Path, Path, dict]:
     """Verify hardware bundle and compute resolved Vitis workspace/output paths."""
-    spec = BOARD_SPECS[board]
+    spec = get_board(board, repo_root)
     template_root = repo_root / spec["template_dir"]
     vitis_root = repo_root / spec["vitis_dir"]
     hw_dir = Path(hardware).resolve() if hardware else (template_root / "export").resolve()
 
-    py = find_python(template_root, board=board)
-    rc = subprocess.run([py, str(vitis_root / "scripts" / "verify_bundle.py"), str(hw_dir)], cwd=str(vitis_root)).returncode
+    rc = subprocess.run(
+        [*uv_python(repo_root), str(vitis_root / "scripts" / "verify_bundle.py"), str(hw_dir)], cwd=vitis_root
+    ).returncode
     if rc != 0:
         raise RuntimeError(f"Hardware bundle verification failed for {hw_dir}")
 
@@ -531,7 +578,8 @@ def run_vitis_action(
     """Build Vitis workspace/ELF or package BOOT.BIN cross-platform."""
     if action not in ("build", "boot"):
         raise ValueError(f"Unsupported Vitis action: {action}")
-    spec = BOARD_SPECS[board]
+    spec = get_board(board, repo_root)
+    components = diagnostic_components(spec)
     _, vitis_root, hw_dir, ws_path, out_dir, cfg = resolve_vitis_paths(
         board, hardware=hardware, workspace=workspace, repo_root=repo_root
     )
@@ -541,31 +589,9 @@ def run_vitis_action(
             f"Note: validated Vitis version is {VALIDATED_VERSION}; using {install.version} at {install.root}.",
             file=sys.stderr,
         )
-    env = _clean_tool_env(install)
-
     if action == "build":
-        if not install.has_xsct:
-            raise RuntimeError(
-                f"Vitis at {install.root} does not include classic xsct. Select Vitis 2023.1–2024.x with xsct."
-            )
-        rc = run_command_tee(
-            [
-                str(install.tool_path("xsct")),
-                str(vitis_root / "scripts" / "create_workspace.tcl"),
-                str(hw_dir),
-                str(ws_path),
-            ],
-            cwd=vitis_root,
-            env=env,
-            log_path=out_dir / "vitis-build.log",
-        )
-        if rc != 0:
-            raise RuntimeError(f"XSCT build failed (exit {rc}); see {out_dir / 'vitis-build.log'}")
-
-        elf_src = ws_path / spec["app_name"] / "Debug" / spec["elf_name"]
-        if not elf_src.is_file():
-            raise FileNotFoundError(f"No diagnostic ELF produced at {elf_src}")
-        elf_dst = out_dir / spec["elf_name"]
+        elf_src = build_vitis_workspace(board, install, vitis_root, hw_dir, ws_path, repo_root=repo_root)
+        elf_dst = out_dir / components.elf_name
         shutil.copy2(elf_src, elf_dst)
         shutil.copy2(hw_dir / "config.json", out_dir / "config.json")
         record = {
@@ -583,7 +609,7 @@ def run_vitis_action(
     if not record_path.is_file():
         raise FileNotFoundError(f"Missing build record {record_path}. Run build first.")
     record = json.loads(record_path.read_text(encoding="utf-8-sig"))
-    elf_dst = out_dir / spec["elf_name"]
+    elf_dst = out_dir / components.elf_name
     if (
         record["config_id"] != cfg["CONFIG_ID"]
         or record["xsa_sha256"].lower() != file_sha256(hw_dir / spec["xsa_name"]).lower()
@@ -597,37 +623,140 @@ def run_vitis_action(
         if candidate_ws.is_dir():
             ws_path = candidate_ws
 
-    export_root = ws_path / spec["platform_name"] / "export"
-    fsbl = next(export_root.rglob("fsbl.elf"), None)
-    pmufw = next(export_root.rglob("pmufw.elf"), None)
-    if fsbl is None or pmufw is None:
-        raise FileNotFoundError(f"Platform export under {export_root} must provide fsbl.elf and pmufw.elf.")
+    boot_bin = package_boot(board, install, hw_dir, ws_path, elf_dst, components=components, repo_root=repo_root)
+    print(f"SD boot image: {boot_bin}")
+    return 0
+
+
+def build_vitis_workspace(
+    board: str,
+    install: ToolchainInstall,
+    vitis_root: Path,
+    hardware: Path,
+    workspace: Path,
+    *,
+    source: Path | None = None,
+    components: VitisComponents | None = None,
+    repo_root: Path = REPO_ROOT,
+    emit: LogSink | None = None,
+) -> Path:
+    spec = get_board(board, repo_root)
+    names = components or diagnostic_components(spec)
+    cmd = [
+        str(install.tool_path("xsct")),
+        str(vitis_root / "scripts" / "create_workspace.tcl"),
+        str(hardware), str(workspace),
+    ]
+    if source is not None or components is not None:
+        cmd.extend([str(source) if source is not None else "", *names.arguments(), spec["xsa_name"]])
+    run_xsct(install, cmd, workspace.parent / "vitis-build.log", "build", needs_display=True, emit=emit)
+    elf = workspace / names.app_name / "Debug" / names.elf_name
+    if not elf.is_file():
+        raise FileNotFoundError(f"No application ELF produced at {elf}")
+    return elf
+
+
+def platform_boot_files(
+    board: str, workspace: Path, *, components: VitisComponents | None = None, repo_root: Path = REPO_ROOT,
+) -> tuple[Path, Path]:
+    platform = (components or diagnostic_components(get_board(board, repo_root))).platform_name
+    export_root = workspace / platform / "export"
+    boot_dir = export_root / platform / "sw" / platform / "boot"
+    fsbl, pmufw = boot_dir / "fsbl.elf", boot_dir / "pmufw.elf"
+    if not (fsbl.is_file() and pmufw.is_file()):
+        fsbl = next(export_root.rglob("fsbl.elf"), None)
+        pmufw = next(export_root.rglob("pmufw.elf"), None)
+        if fsbl is None or pmufw is None:
+            raise FileNotFoundError(f"Missing fsbl.elf or pmufw.elf under {export_root}")
+    return fsbl, pmufw
+
+
+def package_boot(
+    board: str,
+    install: ToolchainInstall,
+    hardware: Path,
+    workspace: Path,
+    elf: Path,
+    *,
+    components: VitisComponents | None = None,
+    repo_root: Path = REPO_ROOT,
+    emit: LogSink | None = None,
+) -> Path:
+    if not install.has_bootgen:
+        raise RuntimeError(f"bootgen not found in {install.root / 'bin'}")
+    fsbl, pmufw = platform_boot_files(board, workspace, components=components, repo_root=repo_root)
+    out_dir = elf.parent
+    bitstream = hardware / get_board(board, repo_root)["bit_name"]
+
+    def bif_path_for(path: Path) -> str:
+        try:
+            return Path(os.path.relpath(path, out_dir)).as_posix()
+        except ValueError:  # Absolute path for an external hardware bundle on another drive.
+            return path.as_posix()
 
     bif_text = "\n".join([
         "the_ROM_image:",
         "{",
-        f'  [bootloader, destination_cpu=a53-0] "{fsbl.as_posix()}"',
-        f'  [pmufw_image] "{pmufw.as_posix()}"',
-        f'  [destination_device=pl] "{(hw_dir / spec["bit_name"]).as_posix()}"',
-        f'  [destination_cpu=a53-0, exception_level=el-3] "{elf_dst.as_posix()}"',
+        f'  [bootloader, destination_cpu=a53-0] "{bif_path_for(fsbl)}"',
+        f'  [pmufw_image] "{bif_path_for(pmufw)}"',
+        f'  [destination_device=pl] "{bif_path_for(bitstream)}"',
+        f'  [destination_cpu=a53-0, exception_level=el-3] "{bif_path_for(elf)}"',
         "}",
         "",
     ])
     bif_path = out_dir / "boot.bif"
-    bif_path.write_text(bif_text, encoding="ascii")
-
-    if not install.has_bootgen:
-        raise RuntimeError(f"bootgen not found in {install.root / 'bin'}")
+    bif_path.write_text(bif_text, encoding="utf-8")
     boot_bin = out_dir / "BOOT.BIN"
-    rc = subprocess.run(
-        [str(install.tool_path("bootgen")), "-arch", "zynqmp", "-image", str(bif_path), "-o", str(boot_bin), "-w", "on"],
-        cwd=str(out_dir),
-        env=env,
-    ).returncode
+    temporary = out_dir / ".bootgen.BIN"
+    log_path = out_dir / "bootgen.log"
+    try:
+        rc = run_command_tee(
+            [str(install.tool_path("bootgen")), "-arch", "zynqmp", "-image", bif_path.name, "-o",
+             temporary.name, "-w", "on"],
+            cwd=out_dir, env=_clean_tool_env(install), log_path=log_path, emit=emit,
+        )
+        if rc != 0 or not temporary.is_file() or temporary.stat().st_size == 0:
+            raise RuntimeError(f"bootgen failed (exit {rc}). See {log_path}")
+        temporary.replace(boot_bin)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return boot_bin
+
+
+def run_xsct(
+    install: ToolchainInstall, cmd: list[str], log_path: Path, action: str,
+    *, needs_display: bool = False, emit: LogSink | None = None,
+) -> None:
+    if not install.has_xsct:
+        raise RuntimeError(f"Vitis at {install.root} does not include classic xsct.")
+    env = _clean_tool_env(install)
+    if sys.platform == "linux":
+        if not needs_display:
+            cmd = [cmd[0], "-nodisp", *cmd[1:]]
+        elif not env.get("DISPLAY") and shutil.which("Xvfb", path=env.get("PATH")) is None:
+            raise FileNotFoundError("Vitis Classic builds on Linux require a working X display or Xvfb on PATH.")
+    rc = run_command_tee(cmd, cwd=log_path.parent, env=env, log_path=log_path, emit=emit)
     if rc != 0:
-        raise RuntimeError(f"bootgen failed (exit {rc})")
-    print(f"SD boot image: {boot_bin}")
-    return 0
+        raise RuntimeError(f"XSCT {action} failed (exit {rc}). See {log_path}")
+
+
+def program_jtag(
+    install: ToolchainInstall, vitis_root: Path, hardware: Path, workspace: Path, server: str, cable: str,
+    *, components: VitisComponents | None = None, xsa_name: str | None = None, bit_name: str | None = None,
+) -> Path:
+    out_dir = workspace.parent
+    cmd = [
+        str(install.tool_path("xsct")), str(vitis_root / "scripts" / "run_jtag.tcl"), str(hardware),
+        str(workspace), server, cable,
+    ]
+    if components is not None:
+        cmd.extend(components.arguments())
+        if xsa_name is not None and bit_name is not None:
+            cmd.extend([xsa_name, bit_name])
+    run_xsct(
+        install, cmd, out_dir / "jtag.log", "JTAG download",
+    )
+    return out_dir
 
 
 def run_jtag_download(
@@ -642,12 +771,13 @@ def run_jtag_download(
     repo_root: Path = REPO_ROOT,
 ) -> Path:
     """Verify build artifacts and download FSBL/PMUFW/bitstream/ELF over JTAG via XSCT."""
-    spec = BOARD_SPECS[board]
+    spec = get_board(board, repo_root)
+    components = diagnostic_components(spec)
     _, vitis_root, hw_dir, ws_path, out_dir, cfg = resolve_vitis_paths(
         board, hardware=hardware, workspace=workspace, repo_root=repo_root
     )
     record = json.loads((out_dir / "build-record.json").read_text(encoding="utf-8-sig"))
-    elf_dst = out_dir / spec["elf_name"]
+    elf_dst = out_dir / components.elf_name
     if (
         record["config_id"] != cfg["CONFIG_ID"]
         or record["xsa_sha256"].lower() != file_sha256(hw_dir / spec["xsa_name"]).lower()
@@ -659,23 +789,5 @@ def run_jtag_download(
         if candidate_ws.is_dir():
             ws_path = candidate_ws
 
-    install = select_toolchain("Vitis", tool_dir=vitis_dir, tool_version=tool_version)
-    if not install.has_xsct:
-        raise RuntimeError(f"Vitis at {install.root} does not include classic xsct.")
-    env = _clean_tool_env(install)
-    rc = run_command_tee(
-        [
-            str(install.tool_path("xsct")),
-            str(vitis_root / "scripts" / "run_jtag.tcl"),
-            str(hw_dir),
-            str(ws_path),
-            server,
-            cable,
-        ],
-        cwd=vitis_root,
-        env=env,
-        log_path=out_dir / "jtag.log",
-    )
-    if rc != 0:
-        raise RuntimeError(f"JTAG download failed (exit {rc}); see {out_dir / 'jtag.log'}")
-    return out_dir
+    install = select_toolchain("Vitis", tool_dir=vitis_dir, tool_version=tool_version, require_xsct=True)
+    return program_jtag(install, vitis_root, hw_dir, ws_path, server, cable)

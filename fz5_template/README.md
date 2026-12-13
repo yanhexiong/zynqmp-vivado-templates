@@ -11,7 +11,7 @@
 
 ## 快速上手（Windows / Linux 通用）
 
-以下命令均在 **`fz5_template/` 目录下**执行。
+以下命令均在模板仓库根目录执行。Windows 上在 `D:\vivado_proj\template`，工程示例导出到与模板仓库同级的 `..\fz5_project`。Linux 可使用相同的相对路径。
 
 ### 1. 配置硬件参数
 
@@ -26,7 +26,7 @@ uv run fz5-config --lang zh
 - `↑` / `↓`：移动光标
 - `Enter`：进入分组或修改数值
 - `空格` / `y` / `n`：开关选项
-- `F2` / `Ctrl+S`：保存并生成配置（`F3` 加载预设，`F4` 切换中/英/双语，`/` 搜索，`F1` 帮助，`F10` 退出）
+- `F2` / `Ctrl+S`：保存并生成配置（`F3` 加载预设，`F4` 切换中/英/双语，`F5` 构建导出，`/` 搜索，`F1` 帮助，`F10` 退出）
 
 也支持非交互命令行（`--lang zh|en|both` 指定语言，`--json` 输出 JSON）：
 
@@ -43,7 +43,7 @@ uv run fz5-config validate                           # 校验配置合法性
 
 > **测试多套配置而不覆盖当前 `.config`**：可以用 `--config` 和 `--out` 指定独立路径：
 > ```bash
-> uv run fz5-config --config configs/my-board.config --out generated/my-board defconfig --profile fz5d
+> uv run fz5-config --config ../fz5_settings/.config --out ../fz5_settings/generated defconfig --profile fz5d
 > ```
 
 保存后会同步更新 `generated/` 下的 4 个交接文件（勿手改）：
@@ -54,59 +54,34 @@ uv run fz5-config validate                           # 校验配置合法性
 
 ---
 
-### 2. 生成 Vivado 工程与 Bitstream / XSA
+### 2. 创建和维护联动工程
 
-#### 方式一：使用跨平台 Python 入口（推荐，自动查找工具链）
+在编辑器中按 **F5 构建导出**，可选择诊断模板、Vitis 与 Vivado 开发模板或同步现有工程的 Vitis 工作区。也可在仓库根目录运行相同的流程。
 
-```bash
-# 查看本机已安装的 Vivado 版本
-python3 scripts/fz5.py toolchains
-
-# 仅初始化 Vivado 工程、BD 与预综合 XSA
-python3 scripts/fz5.py project
-
-# 完整跑完综合、布局布线、生成比特流并发布到 export/
-python3 scripts/fz5.py bitstream
-
-# 使用本机其他已安装版本（例如 2024.1）
-python3 scripts/fz5.py project --tool-version 2024.1
-# 或手动指定 Vivado 安装根目录
-python3 scripts/fz5.py bitstream --vivado-dir /opt/Xilinx/Vivado/2023.1
-
-# 使用前面单独生成的独立配置目录
-python3 scripts/fz5.py project --config-dir generated/my-board
-
-# 批量验证 fz5c / minimal / full 多套预设都能成功建工程
-python3 scripts/fz5.py matrix
+```text
+uv run zynqmp toolchains --product Vivado
+uv run zynqmp project diagnostics fz5 --dir ../fz5_board_test
+uv run zynqmp project template fz5 --dir ../fz5_project
+uv run zynqmp project sync --dir ../fz5_project
 ```
 
-- 常用可选参数：`--tool-version <版本>`、`--vivado-dir <路径>`、`--config-dir <目录>`、`--strict-version`（强制要求 2023.1）。
-- Windows 下亦兼容：`pwsh -File scripts/fz5.ps1 -Action project|bitstream|matrix`。
+`diagnostics` 生成位流、板卡诊断 ELF 和 `BOOT.BIN`。`template` 保存 Kconfig 快照，生成 XPR、BD、约束和综合前 XSA，并在检测到 XSCT 时创建工作区和开发应用 `fz5_project_app.elf`。用 `--skip-vitis` 可先初始化 Vivado，用 `--config <文件>` 可选择另一份 Kconfig。`sync` 沿用当前工程的类型、组件和 C 源码。
 
-#### 方式二：在 Vivado GUI 或已加载环境的终端运行
+修改 PL 时，打开 `../fz5_project/vivado/fz5_project.xpr`，从 **Flow Navigator → IP INTEGRATOR → Open Block Design** 打开 BD。生成位流后，在 Vivado Tcl Console 加载该项目的 `vivado/export_hw.tcl`，然后运行同步命令。约束和软件源码都在各自项目目录内。详见[联动工程说明](../README.md#初始化构建和同步)。
 
-- **Vivado GUI Tcl Console**（先 `cd` 到 `fz5_template` 或把相对路径改全）：
-  ```tcl
-  source tcl/init_project.tcl
-  ```
-- **已加载 Vivado 环境的终端批处理**（例如 Linux 已 `source settings64.sh`）：
-  ```bash
-  vivado -mode batch -source tcl/init_project.tcl
-  # 或指定独立配置：
-  vivado -mode batch -source tcl/init_project.tcl -tclargs generated/my-board/config.tcl
-  # 跑完整 bitstream 流程：
-  vivado -mode batch -source tcl/build.tcl -tclargs bitstream
-  ```
+模板内构建和预设检查仍可使用以下入口。
 
-> **重要提示**：
-> - 如果曾手动编辑过 `.config`，请先运行 `uv run fz5-config generate`，否则 Tcl 一致性校验会拒绝建工程。
-> - 基线验证版本为 **Vivado 2023.1**。使用其他版本时，Tcl 流程会打印版本提示并在 `create_bd.tcl` 中自动按当前目录匹配 IP 版本；若需禁止跨版本运行，请设 `ZYNQMP_STRICT_VERSION=1` 或传 `--strict-version`。
-> - **打开工程后怎么看 Block Design？** `init_project.tcl` 生成完 BD 后不会自动弹出框图标签页。用 Vivado 打开 `build/<CONFIG_ID前12位>/project/fz5.xpr` 后，在左侧 **Flow Navigator → IP INTEGRATOR** 点击 **Open Block Design**（或在 **Sources** 窗口展开 `fz5_system_wrapper` 双击 `fz5_system.bd`）。
-> - **二次开发建议**：不要直接修改 `build/` 下的生成文件；扩展自定义 PL 逻辑请修改 `tcl/create_bd.tcl` 并添加自己的 RTL/约束文件。
+```text
+uv run zynqmp vivado fz5 project
+uv run zynqmp vivado fz5 bitstream
+uv run zynqmp matrix fz5
+```
+
+手工修改模板 `.config` 时，先用 `uv run fz5-config generate` 更新交接文件。传 `--tool-version` 或 `--vivado-dir` 可指定版本或安装目录。传 `--strict-version` 要求 Vivado 2023.1。
 
 ---
 
-## 构建输出目录说明
+## 模板内构建输出目录
 
 模板按 `generated/config.json` 中 `CONFIG_ID` 的前 12 位隔离每次构建，修改配置不会覆盖旧工程。
 
@@ -192,7 +167,7 @@ PL 逻辑时钟来自 PS 的 `pl_clk0`（由 33.333 MHz `PS_REF_CLK` 经 RPLL �
 - `board/`：`ps_config.tcl` 及从参考 XSA 提取的 `reference_ddr_8g.json`
 - `constraints/fz5.xdc`：PL RS232 引脚约束（仅开启 `PL_RS232` 时加载）
 - `docs/`：[界面说明](docs/UI.md) · [硬件资料核对与勘误](docs/SOURCES.md) · [验证记录](docs/VALIDATION.md)
-- `tests/`：配置编辑、TUI 与 Tcl 交接单元测试（运行 `uv run python -m unittest discover -s tests -v` 或 `python3 scripts/fz5.py check`）
+- `tests/`：配置编辑、TUI 与 Tcl 交接单元测试（运行 `uv run python -m unittest discover -s fz5_template/tests -v` 或 `uv run fz5_template/scripts/fz5.py check`）
 
 ### `tcl/`（Vivado 构建脚本）
 

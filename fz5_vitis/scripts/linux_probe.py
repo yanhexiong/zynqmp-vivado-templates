@@ -1,6 +1,6 @@
 """Run on the target Linux image built from the matching XSA/device tree.
 
-Usage: python3 linux_probe.py --config config.json [--peer 192.168.1.2]
+Usage: uv run fz5_vitis/scripts/linux_probe.py --config config.json [--peer 192.168.1.2]
 Only reads sysfs/device tree, and optionally sends ping packets. No shell used.
 """
 import argparse

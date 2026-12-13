@@ -22,10 +22,4 @@ if ($Workspace) { $argsList += @('--workspace', $Workspace) }
 if ($PlEcho) { $argsList += @('--pl-echo', $PlEcho) }
 if ($ToolVersion) { $argsList += @('--tool-version', $ToolVersion) }
 if ($VitisDir) { $argsList += @('--vitis-dir', $VitisDir) }
-$uv = Get-Command uv -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($uv) {
-    & $uv.Source run --with pyserial python @argsList
-    if ($LASTEXITCODE -ne 0) { throw "Serial test failed ($LASTEXITCODE)" }
-} else {
-    Invoke-Fz5Python @argsList
-}
+Invoke-Fz5Python @argsList

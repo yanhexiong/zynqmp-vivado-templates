@@ -1,6 +1,6 @@
 # 全屏终端配置 / Full-screen terminal configuration
 
-在模板目录运行 / Run from the template directory:
+在模板仓库根目录运行 / Run from the template repository root.
 
 ```text
 uv sync
@@ -26,6 +26,7 @@ Launching the command opens the blue, full-screen editor. It runs inside the ter
 | F2 / Ctrl+S | 保存配置和生成文件，继续编辑 / Save configuration and generated files |
 | F3 | 加载预设到内存 / Load a profile into the editor |
 | F4 | 中文、双语、英文循环 / Cycle languages |
+| F5 | 构建导出 / Export or build a Vivado and Vitis project |
 | Ctrl+Z | 撤销上一项修改或预设加载 / Undo an edit or profile load |
 | F10 / Ctrl+Q / q | 退出；有修改则询问保存/放弃/取消 / Exit with save/discard/cancel |
 
@@ -33,8 +34,12 @@ Launching the command opens the blue, full-screen editor. It runs inside the ter
 
 `[*]` means enabled, `[ ]` disabled, `(*)` a selected choice, and `- -` an unavailable dependency. Ctrl+A selects an entire numeric value. A `*` marks unsaved changes. Invalid edits roll back without changing saved files.
 
-保存后仍由 Vivado 的 Tcl 读取配置并初始化工程 / After saving, initialize Vivado using Tcl:
+按 **F5 构建导出** 选择目标目录、工程名称、模式和工具链版本。三种模式依次为诊断模板、Vitis 与 Vivado 开发模板、同步现有工程的 Vitis 工作区。默认选中开发模板，输出到模板仓库旁边的 `fz5_project`。保存配置后，进度弹窗显示 Vivado 和 Vitis 的实时日志与生成路径。
 
-```tcl
-source tcl/init_project.tcl
+Press **F5 Export / Build** to run a full board diagnostic build, create a development starter, or sync an existing Vitis workspace. The default is the development template in the sibling `fz5_project` directory. The progress dialog streams the build log and shows the resulting paths.
+
+修改 PL、生成位流并加载项目的 `vivado/export_hw.tcl` 后，可在 F5 对话框选择同步或运行以下命令。参阅[构建导出说明](../../docs/UI.md)。
+
+```text
+uv run zynqmp project sync --dir ../fz5_project
 ```

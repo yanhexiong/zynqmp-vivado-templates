@@ -1,19 +1,13 @@
 # Called with an open, routed design. Shared by build.tcl and checkpoint recovery.
-proc _fz5_find_python {root} {
+proc _fz5_python_command {root} {
     foreach var {FZ5_PYTHON ZYNQMP_PYTHON} {
         if {[info exists ::env($var)] && $::env($var) ne ""} {
-            return $::env($var)
+            return [list $::env($var)]
         }
     }
-    foreach rel {{.venv bin python} {.venv Scripts python.exe}} {
-        set cand [file join $root {*}$rel]
-        if {[file isfile $cand]} { return $cand }
-    }
-    foreach cmd {python3 python} {
-        set found [auto_execok $cmd]
-        if {[llength $found]} { return [lindex $found 0] }
-    }
-    error "Python 3 interpreter not found. Set ::env(FZ5_PYTHON) or create .venv."
+    set uv [auto_execok uv]
+    if {[llength $uv]} { return [list {*}$uv run --project [file dirname $root] python] }
+    error "uv is required to package the FZ5 XSA. Start the build with uv run zynqmp."
 }
 
 proc fz5_export_routed {root out config_dir} {
@@ -28,7 +22,7 @@ proc fz5_export_routed {root out config_dir} {
     write_bitstream -force [file join $out fz5_system.bit]
     # -include_bit expects a managed implementation run. Keep the original
     # HWH/PS init content and add this flow's BIT with standard XSA descriptors.
-    set python [_fz5_find_python $root]
+    set python [_fz5_python_command $root]
     # Clear Vivado's embedded Python environment so host Python 3 does not load mismatched stdlib modules.
     set saved_env {}
     foreach var {PYTHONHOME PYTHONPATH} {
@@ -38,9 +32,9 @@ proc fz5_export_routed {root out config_dir} {
         }
     }
     set code [catch {
-        exec $python [file join $root scripts package_xsa.py] \
+        exec {*}$python [file join $root scripts package_xsa.py] \
             [file join $out fz5_pre_synth.xsa] [file join $out fz5_system.bit] \
-            [file join $out fz5_system.xsa] --config-dir $config_dir --publish [file join $root export]
+            [file join $out fz5_system.xsa] --config-dir $config_dir --publish [file join $root export] 2>@1
     } result options]
     foreach {var val} $saved_env {
         set ::env($var) $val

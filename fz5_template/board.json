@@ -1,0 +1,28 @@
+{
+  "id": "fz5",
+  "name_zh": "EdgeBoard FZ5C / FZ5D",
+  "name_en": "EdgeBoard FZ5C / FZ5D",
+  "summary_zh": "FZ5C 4 GiB 或 FZ5D 8 GiB DDR4，默认 FZ5D。",
+  "summary_en": "FZ5C with 4 GiB or FZ5D with 8 GiB DDR4. The default is FZ5D.",
+  "chip": "xczu5ev-sfvc784-1-i",
+  "vitis_dir": "fz5_vitis",
+  "config_package": "fz5_config",
+  "config_cli": "fz5-config",
+  "design_name": "fz5_system",
+  "platform_name": "fz5_platform",
+  "diagnostics_app_name": "fz5_diagnostics",
+  "diagnostics_elf_name": "fz5_diagnostics.elf",
+  "xsa_name": "fz5_system.xsa",
+  "bit_name": "fz5_system.bit",
+  "default_profile": "fz5d",
+  "matrix_profiles": ["fz5c", "minimal", "full"],
+  "serial": {
+    "board_names": ["FZ5C", "FZ5D"],
+    "end_prefix": "FZ5_DIAG_END",
+    "echo_flag": "PS_UART1",
+    "echo_pass_marker": "[PASS] UART1 RS485 echo:",
+    "echo_help": "a different USB serial port connected to RS485/UART1 for delayed echo",
+    "echo_fail_msg": "RS485 echo did not pass. Check the peer port, wiring, and DIAG_EXTERNAL_LOOPBACK in src/test_options.h.",
+    "default_echo_delay_ms": 15.0
+  }
+}

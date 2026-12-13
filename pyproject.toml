@@ -1,0 +1,16 @@
+[project]
+name = "zynqmp-templates"
+version = "0.3.0"
+requires-python = ">=3.10"
+dependencies = ["zynqmp-workflow", "fz5-config", "axu4ev-config"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+zynqmp-workflow = { workspace = true }
+fz5-config = { workspace = true }
+axu4ev-config = { workspace = true }
+
+[tool.uv.workspace]
+members = ["scripts", "fz5_template", "axu4ev_template"]

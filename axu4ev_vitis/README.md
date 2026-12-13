@@ -3,9 +3,7 @@
 配套 [`../axu4ev_template`](../axu4ev_template/README.md) 的裸机诊断工程（运行在 Cortex-A53 #0；基线验证版本为 **Vitis Classic 2023.1**，亦支持选用其他带 `xsct` 与 `bootgen` 的已安装 Vitis 版本）。  
 用于验证在 Vivado 中配置并导出的 Block Design（`.xsa` + `.bit`）在 Vitis 下是否能正常驱动板上的 PS 和 PL 外设。
 
-> **前置条件**：确保 `../axu4ev_template/export/` 下已有带 bitstream 的 `.xsa`（仓库默认已预置一份默认配置导出包，改过硬件后请先在 `axu4ev_template/` 跑完 `bitstream`）。
-
-以下命令均在 **`axu4ev_vitis/` 目录下**执行（Windows / Linux 通用）。
+使用诊断模板时，Vivado 与 Vitis 从项目的 `hw/` 交接。修改项目自己的 `vitis/src/` 后运行同步即可重新编译。本页命令从仓库根目录执行，`../axu4ev_project` 是诊断工程的示例目录。若开发新应用，可选用 `project template` 创建最简 C 工程。 [联动工程说明](../README.md#初始化构建和同步)
 
 ---
 
@@ -24,35 +22,23 @@
 
 ## 2. 构建工作区与启动镜像
 
-### 推荐方式：跨平台 Python 构建脚本
+项目已初始化时，`sync` 使用 `hw/axu4ev_system.xsa` 更新 Vitis 工作区、FSBL、PMUFW 和诊断 ELF。有嵌入位流时会生成 `vitis/BOOT.BIN`。可用 `--xsa <文件>` 指定归档，或用 `--no-boot` 跳过镜像打包。
 
-```bash
-# 查看本机已安装的 Vitis 版本（及是否包含 xsct / bootgen）
-python3 scripts/build.py toolchains
-
-# 创建/更新 Vitis 工作区并编译出 axu4ev_diagnostics.elf
-python3 scripts/build.py build
-
-# 打包 SD 卡启动镜像 BOOT.BIN（含 FSBL + PMUFW + PL bitstream + 诊断 ELF）
-python3 scripts/build.py boot
+```text
+uv run zynqmp toolchains --product Vitis
+uv run zynqmp project diagnostics axu4ev --dir ../axu4ev_project
+uv run zynqmp project sync --dir ../axu4ev_project
 ```
 
-常用可选参数：
-- `--hardware <导出目录>`：指定非默认的硬件导出目录（默认为 `../axu4ev_template/export`）
-- `--workspace <路径>`：指定自定义 Vitis 工作区路径
-- `--tool-version <版本>`：指定已安装的 Vitis 版本（例如 `2023.2`）
-- `--vitis-dir <路径>`：直接指定 Vitis 安装根目录
+用模板仓库附带的默认硬件包测试 **AXU4EV-F** 时，也可单独编译和打包。`--hardware <目录>` 与 `--workspace <路径>` 可选择另一套模板内交接包和工作区。
 
-> Windows 下也保留了兼容包装脚本：`pwsh -File scripts/build.ps1 -Action build` / `pwsh -File scripts/build.ps1 -Action boot`。
-
-### 手动方式：已加载 Vitis 环境的原生 XSCT 命令行
-
-```bash
-python3 scripts/verify_bundle.py ../axu4ev_template/export
-xsct scripts/create_workspace.tcl ../axu4ev_template/export build/my-workspace
+```text
+uv run zynqmp vitis axu4ev build
+uv run zynqmp vitis axu4ev boot
+uv run axu4ev_vitis/scripts/verify_bundle.py axu4ev_template/export
 ```
 
-### 构建输出目录 `build/<配置ID前12位>/`
+### 模板内构建输出 `build/<配置ID前12位>/`
 
 默认输出在 `build/<配置ID前12位>/`（例如 `build/8900186fcb2c/`）：
 
@@ -77,11 +63,11 @@ xsct scripts/create_workspace.tcl ../axu4ev_template/export build/my-workspace
 
 ### 方式一：SD 卡启动（推荐）
 
-1. 将 `build/<配置ID前12位>/BOOT.BIN` 复制到 SD 卡的 FAT 分区根目录。
+1. 将 `vitis/BOOT.BIN` 复制到 SD 卡的 FAT 分区根目录。
 2. **先开启电脑串口抓取**，再插卡给开发板上电或按复位（Windows 填如 `COM4`，Linux 填如 `/dev/ttyUSB0`）：
 
 ```bash
-uv run --with pyserial python scripts/serial_test.py --console COM4
+uv run zynqmp project serial --dir ../axu4ev_project --console COM4
 ```
 
 ### 方式二：JTAG 在线下载运行
@@ -90,21 +76,20 @@ uv run --with pyserial python scripts/serial_test.py --console COM4
 2. 执行下载并自动采集串口：
 
 ```bash
-uv run --with pyserial python scripts/serial_test.py --console COM4 --jtag
+uv run zynqmp project serial --dir ../axu4ev_project --console COM4 --jtag
 # 如果电脑同时接了多块板子，用 --cable 指定目标线缆名称或序列号：
-uv run --with pyserial python scripts/serial_test.py --console COM4 --jtag --cable '*你的线缆标识*' --server tcp:127.0.0.1:3121
+uv run zynqmp project serial --dir ../axu4ev_project --console COM4 --jtag --cable '*你的线缆标识*' --server tcp:127.0.0.1:3121
 ```
 
 > - JTAG 脚本先启动 PMUFW，再配置 PL、运行 FSBL 和诊断 ELF（[AMD JTAG 启动说明](https://docs.amd.com/r/2023.1-English/ug1137-zynq-ultrascale-mpsoc-swdev/Loading-PMU-Firmware-in-JTAG-Boot-Mode)）。
 > - 如需指定 Vitis 版本，可加 `--tool-version` 或 `--vitis-dir`。
-> - Windows 下也兼容使用：`pwsh -File scripts/Test-Axu4evHardware.ps1 -Port COM4`（加 `-Mode Jtag` 走 JTAG）。
 
 ### 测试 PL 串口外部回环（可选）
 
 如果模板开启了 `PL_UART`，把 `src/test_options.h` 中的 `DIAG_EXTERNAL_LOOPBACK` 改为 `1` 并重新编译，然后同时指定 PS 控制台口和 PL 串口跑测试（注意**不要填同一个串口**）：
 
 ```bash
-uv run --with pyserial python scripts/serial_test.py --console COM4 --pl-echo COM6
+uv run zynqmp project serial --dir ../axu4ev_project --console COM4 --pl-echo COM6
 ```
 
 `serial_test.py` 会把 PL 串口收到的 8 字节测试数据原样回发，板上硬件不需要额外接短接跳线。
@@ -140,7 +125,7 @@ uv run --with pyserial python scripts/serial_test.py --console COM4 --pl-echo CO
 如果后续跑 Linux，把匹配的 `axu4ev-memory.dtsi` 合入设备树并启动系统后，可在板端运行 `scripts/linux_probe.py` 检查设备树保留内存、网口链路与 ping、USB 设备枚举、DP EDID 和 RTC 走时：
 
 ```bash
-python3 scripts/linux_probe.py --config config.json --peer <对端IP>
+uv run axu4ev_vitis/scripts/linux_probe.py --config ../axu4ev_project/hw/config.json --peer 192.168.1.2
 ```
 
 ---
@@ -148,7 +133,7 @@ python3 scripts/linux_probe.py --config config.json --peer <对端IP>
 ## 6. 目录与脚本清单
 
 - `src/`：`main.c`（诊断主程序）、`test_options.h`（测试开关）、`lscript.ld`（A53 链接脚本，固定在低端 DDR）
-- `tests/test_serial_report.py`：串口解析脚本的单元测试（运行 `uv run --with pyserial python -m unittest discover -s tests -v`）
+- `tests/test_serial_report.py`：串口解析脚本的单元测试（运行 `uv run python -m unittest discover -s axu4ev_vitis/tests -v`）
 
 | `scripts/` 文件 | 作用 |
 |---|---|
