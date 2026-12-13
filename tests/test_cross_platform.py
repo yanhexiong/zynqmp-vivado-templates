@@ -99,8 +99,9 @@ class ToolchainDiscoveryTests(unittest.TestCase):
     def test_path_only_install_and_classic_vitis_selection(self):
         for windows in (False, True):
             with self.subTest(windows=windows), tempfile.TemporaryDirectory() as tmp:
-                classic = Path(tmp) / "Vitis" / "2024.1"
-                unified = Path(tmp) / "Vitis" / "2025.1"
+                base = Path(tmp).resolve()
+                classic = base / "Vitis" / "2024.1"
+                unified = base / "Vitis" / "2025.1"
                 _make_fake_install(classic, "Vitis", is_windows=windows)
                 _make_fake_install(unified, "Vitis", is_windows=windows, with_xsct=False)
                 suffix = ".bat" if windows else ""
